@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import time
+from collections.abc import Callable
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -21,6 +23,8 @@ from config import MAIN_URL, console
 
 INVALID_FILENAME_CHARS = set('<>:"/\\|?*')
 CHUNK_SIZE = 1024 * 1024
+MAX_DOWNLOAD_ATTEMPTS = 3
+RETRYABLE_HTTP_STATUS_CODES = {429, 500, 502, 503, 504}
 
 
 def strip_duration_suffix(title: str) -> str:
@@ -52,7 +56,19 @@ def safe_filename(title: str, index: int) -> str:
     return f"{index}- {cleaned_title}.mp4"
 
 
-def download_video(url: str, title: str, index: int, download_dir: Path) -> Path | None:
+def is_retryable_download_error(error: Exception) -> bool:
+    """Return whether an error is likely temporary and safe to retry."""
+    return not isinstance(error, HTTPError) or error.code in RETRYABLE_HTTP_STATUS_CODES
+
+
+def download_video(
+    url: str,
+    title: str,
+    index: int,
+    download_dir: Path,
+    *,
+    refresh_url: Callable[[], str | None] | None = None,
+) -> Path | None:
     """Download one video before its signed URL expires.
 
     An incomplete download remains as a ``.part`` file. A later call using a
@@ -66,44 +82,70 @@ def download_video(url: str, title: str, index: int, download_dir: Path) -> Path
         console.print(f"Already downloaded: {destination.name}", style="yellow")
         return destination
 
-    offset = partial_path.stat().st_size if partial_path.exists() else 0
-    headers = {"User-Agent": "Mozilla/5.0", "Referer": f"{MAIN_URL}/"}
-    if offset:
-        headers["Range"] = f"bytes={offset}-"
+    current_url = url
+    refreshed_url = False
+    for attempt in range(1, MAX_DOWNLOAD_ATTEMPTS + 1):
+        # A failed attempt may have written more bytes. Recalculate the range
+        # so a retry resumes exactly where the partial file ends.
+        offset = partial_path.stat().st_size if partial_path.exists() else 0
+        headers = {"User-Agent": "Mozilla/5.0", "Referer": f"{MAIN_URL}/"}
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
+        try:
+            response = urlopen(Request(current_url, headers=headers), timeout=60)
+            status = getattr(response, "status", None)
+            if status is None:
+                status = response.getcode()
+            if offset and status != 206:
+                offset = 0
+                partial_path.unlink(missing_ok=True)
+                response.close()
+                response = urlopen(
+                    Request(current_url, headers={"User-Agent": "Mozilla/5.0", "Referer": f"{MAIN_URL}/"}),
+                    timeout=60,
+                )
 
-    try:
-        response = urlopen(Request(url, headers=headers), timeout=60)
-        status = getattr(response, "status", response.getcode())
-        if offset and status != 206:
-            offset = 0
-            partial_path.unlink(missing_ok=True)
-            response.close()
-            response = urlopen(
-                Request(url, headers={"User-Agent": "Mozilla/5.0", "Referer": f"{MAIN_URL}/"}),
-                timeout=60,
-            )
+            content_length = response.headers.get("Content-Length")
+            total = offset + int(content_length) if content_length and content_length.isdigit() else None
+            mode = "ab" if offset else "wb"
 
-        content_length = response.headers.get("Content-Length")
-        total = offset + int(content_length) if content_length and content_length.isdigit() else None
-        mode = "ab" if offset else "wb"
+            with response, Progress(
+                TextColumn("{task.description}"),
+                BarColumn(),
+                DownloadColumn(),
+                TransferSpeedColumn(),
+                TimeRemainingColumn(),
+                console=console,
+            ) as progress:
+                task_id = progress.add_task(f"Downloading {index}- {title}", total=total, completed=offset)
+                with partial_path.open(mode) as output_file:
+                    while chunk := response.read(CHUNK_SIZE):
+                        output_file.write(chunk)
+                        progress.update(task_id, advance=len(chunk))
 
-        with response, Progress(
-            TextColumn("{task.description}"),
-            BarColumn(),
-            DownloadColumn(),
-            TransferSpeedColumn(),
-            TimeRemainingColumn(),
-            console=console,
-        ) as progress:
-            task_id = progress.add_task(f"Downloading {index}- {title}", total=total, completed=offset)
-            with partial_path.open(mode) as output_file:
-                while chunk := response.read(CHUNK_SIZE):
-                    output_file.write(chunk)
-                    progress.update(task_id, advance=len(chunk))
+            partial_path.replace(destination)
+            console.print(f"Saved: {destination}", style="green")
+            return destination
+        except HTTPError as error:
+            if error.code == 403 and refresh_url and not refreshed_url:
+                console.print("Video link expired; refreshing it once...", style="yellow")
+                current_url = refresh_url() or ""
+                refreshed_url = True
+                if current_url:
+                    continue
+            if not is_retryable_download_error(error) or attempt == MAX_DOWNLOAD_ATTEMPTS:
+                console.print(f"Download failed for '{title}': {error}", style="red")
+                return None
+        except (URLError, OSError, TimeoutError) as error:
+            if attempt == MAX_DOWNLOAD_ATTEMPTS:
+                console.print(f"Download failed for '{title}': {error}", style="red")
+                return None
 
-        partial_path.replace(destination)
-        console.print(f"Saved: {destination}", style="green")
-        return destination
-    except (HTTPError, URLError, OSError, TimeoutError) as error:
-        console.print(f"Download failed for '{title}': {error}", style="red")
-        return None
+        delay_seconds = 2 ** (attempt - 1)
+        console.print(
+            f"Temporary download error; retrying in {delay_seconds}s ({attempt}/{MAX_DOWNLOAD_ATTEMPTS})...",
+            style="yellow",
+        )
+        time.sleep(delay_seconds)
+
+    return None

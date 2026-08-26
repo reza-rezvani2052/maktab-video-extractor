@@ -12,8 +12,9 @@
 
 # --------------------------------------------------------------------------------------
 
-import argparse  # noqa: I001
+import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
@@ -23,14 +24,13 @@ from playwright.sync_api import TimeoutError, sync_playwright
 from rich.panel import Panel
 
 from auth import AuthenticationError, is_logged_in, login_flow
-from config import SESSION_FILE, USERNAME, PASSWORD, console
+from config import APP_DIRECTORY, SESSION_FILE, USERNAME, PASSWORD, console
 from extractors.new_theme import extract_new_theme
 from extractors.old_theme import extract_old_theme
 
 
 APP_NAME = "Maktab Video Extractor(MVE)"
 APP_VERSION = "2.2.0"
-APP_DIRECTORY = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 LOG_FILE = APP_DIRECTORY / "logs" / "app.log"
 
 
@@ -138,6 +138,12 @@ def normalize_course_url(value: str) -> str | None:
     return url
 
 
+def resolve_application_path(value: str) -> Path:
+    """Resolve user-provided relative paths beside the script or executable."""
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else APP_DIRECTORY / path
+
+
 def is_course_page_accessible(page, response, course_url: str) -> tuple[bool, str | None]:
     """Validate that the course page is actually accessible and not an error page."""
     if response is None:
@@ -153,9 +159,9 @@ def is_course_page_accessible(page, response, course_url: str) -> tuple[bool, st
 
     body_text = ""
     try:
-        body_text = page.locator("body").inner_text(default="").lower()
-    except Exception:
-        pass
+        body_text = page.locator("body").inner_text(timeout=5_000).lower()
+    except (TimeoutError, PlaywrightError) as error:
+        logger.info("Could not read course page content for error validation: %s", error)
 
     if "مشکلی در سرور وجود دارد" in body_text:
         return False, "The site returned a server error page for this course."
@@ -235,6 +241,8 @@ def main():
 
     context = None
     browser = None
+    output_path = resolve_application_path(args.output)
+    download_dir = resolve_application_path(args.download_dir)
 
     with sync_playwright() as playwright:
         try:
@@ -308,7 +316,7 @@ def main():
                 logger.info("Detected new website theme")
                 download_links = extract_new_theme(
                     page,
-                    download_dir=Path(args.download_dir),
+                    download_dir=download_dir,
                     verbose=args.verbose,
                     download=not args.no_download,
                 )
@@ -317,7 +325,7 @@ def main():
                 logger.info("Detected old website theme")
                 download_links = extract_old_theme(
                     page,
-                    download_dir=Path(args.download_dir),
+                    download_dir=download_dir,
                     verbose=args.verbose,
                     download=not args.no_download,
                 )
@@ -332,11 +340,12 @@ def main():
                 return 1
 
             links_text = "\n".join(download_links)
-            with open(args.output, "w", encoding="utf-8") as output_file:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            with output_path.open("w", encoding="utf-8") as output_file:
                 output_file.write(links_text)
             console.print(Panel(links_text, title=f"{len(download_links)} Video Links", border_style="blue"))
-            console.print(f"Successfully saved {len(download_links)} links to {args.output}", style="green")
-            logger.info("Successfully saved %d video links to %s", len(download_links), args.output)
+            console.print(f"Successfully saved {len(download_links)} links to {output_path}", style="green")
+            logger.info("Successfully saved %d video links to %s", len(download_links), output_path)
 
             return 0
 

@@ -70,7 +70,23 @@ def extract_old_theme(page, *, download_dir: Path, verbose=False, download=True)
             title = get_current_lesson_title(video_index)
             console.print(f"Video {video_index}: {title}", style="cyan")
             if download:
-                download_video(hq_url, title, video_index, download_dir)
+                def refresh_video_url():
+                    page.reload(wait_until="domcontentloaded")
+                    refreshed_urls = page.eval_on_selector_all(
+                        "video#lecture-video source", "els => els.map(el => el.src)"
+                    )
+                    if not refreshed_urls:
+                        return None
+                    download_links[-1] = refreshed_urls[0]
+                    return refreshed_urls[0]
+
+                download_video(
+                    hq_url,
+                    title,
+                    video_index,
+                    download_dir,
+                    refresh_url=refresh_video_url,
+                )
         else:
             vprint("This lesson does not contain a video.", style="yellow")
 

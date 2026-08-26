@@ -1,4 +1,7 @@
-from downloader import safe_filename
+from urllib.error import HTTPError, URLError
+
+import downloader
+from downloader import download_video, is_retryable_download_error, safe_filename
 
 
 def test_removes_persian_video_duration_suffix():
@@ -14,3 +17,54 @@ def test_removes_video_duration_suffix_without_space():
 def test_removes_hour_and_minute_suffix():
     title = "بهینه سازی و تنظیم مدل ویدئو 1 ساعت و 5 دقیقه"
     assert safe_filename(title, 3) == "3- بهینه سازی و تنظیم مدل.mp4"
+
+
+def test_retryable_error_classification():
+    assert is_retryable_download_error(HTTPError("https://example.test", 429, "busy", None, None))
+    assert not is_retryable_download_error(HTTPError("https://example.test", 403, "expired", None, None))
+    assert is_retryable_download_error(URLError("temporary network error"))
+
+
+def test_download_refreshes_expired_url_once(monkeypatch, tmp_path):
+    class FakeResponse:
+        status = 200
+        headers = {"Content-Length": "5"}
+
+        def __init__(self):
+            self._content = [b"video", b""]
+
+        def getcode(self):
+            return self.status
+
+        def read(self, _chunk_size):
+            return self._content.pop(0)
+
+        def close(self):
+            return None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    calls = []
+
+    def fake_urlopen(request, timeout):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise HTTPError(request.full_url, 403, "expired", None, None)
+        return FakeResponse()
+
+    monkeypatch.setattr(downloader, "urlopen", fake_urlopen)
+    result = download_video(
+        "https://cdn.example.test/expired.mp4",
+        "Sample lesson",
+        1,
+        tmp_path,
+        refresh_url=lambda: "https://cdn.example.test/fresh.mp4",
+    )
+
+    assert result == tmp_path / "1- Sample lesson.mp4"
+    assert result.read_bytes() == b"video"
+    assert calls == ["https://cdn.example.test/expired.mp4", "https://cdn.example.test/fresh.mp4"]

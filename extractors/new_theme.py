@@ -132,8 +132,24 @@ def extract_new_theme(page, *, download_dir: Path, verbose=False, download=True)
         hq_url = video_urls[0]
         download_links.append(hq_url)
         if download:
+            def refresh_video_url():
+                page.reload(wait_until="domcontentloaded")
+                if not wait_for_lesson_page(page, timeout=15000):
+                    return None
+                refreshed_urls = extract_video_urls(page)
+                if not refreshed_urls:
+                    return None
+                download_links[-1] = refreshed_urls[0]
+                return refreshed_urls[0]
+
             download_index = len(download_links)
-            if not download_video(hq_url, lesson.title, download_index, download_dir):
+            if not download_video(
+                hq_url,
+                lesson.title,
+                download_index,
+                download_dir,
+                refresh_url=refresh_video_url,
+            ):
                 summary["errors"] += 1
                 console.print("The lesson was not downloaded; continuing with the next lesson.", style="yellow")
                 continue

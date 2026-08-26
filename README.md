@@ -36,6 +36,7 @@ and saves them to a text file.
 - Extracts signed CDN video URLs directly from the HTML5 video player
 - Downloads each video immediately after extracting its signed URL when download is enabled
 - Names downloaded files using their lesson number and title
+- Retries temporary download failures and refreshes an expired video URL once
 
 ---
 
@@ -78,11 +79,18 @@ pip install -r requirements.txt
 playwright install chromium
 ```
 
+For automated tests, install the development dependencies instead:
+
+```bash
+pip install -r requirements-dev.txt
+```
+
 ---
 
 ## Configuration
 
-Create a `.env` file in the project root:
+Copy `.env.example` to `.env` next to the script or executable, then enter
+your credentials:
 
 ```env
 MAKTAB_USERNAME=your_email_or_phone
@@ -91,7 +99,8 @@ MAKTAB_PASSWORD=your_password
 
 After the first successful login, the script automatically creates
 `maktab_state.json`, which stores the authenticated browser session
-for future runs.
+for future runs. Relative output and download paths are resolved next to the
+script or executable, so Windows shortcuts work consistently.
 
 ---
 

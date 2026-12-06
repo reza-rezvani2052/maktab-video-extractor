@@ -1,7 +1,13 @@
 from urllib.error import HTTPError, URLError
 
 import downloader
-from downloader import download_video, is_retryable_download_error, safe_filename
+from downloader import (
+    download_subtitle,
+    download_video,
+    is_retryable_download_error,
+    safe_filename,
+    subtitle_filename,
+)
 
 
 def test_removes_persian_video_duration_suffix():
@@ -68,3 +74,75 @@ def test_download_refreshes_expired_url_once(monkeypatch, tmp_path):
     assert result == tmp_path / "1- Sample lesson.mp4"
     assert result.read_bytes() == b"video"
     assert calls == ["https://cdn.example.test/expired.mp4", "https://cdn.example.test/fresh.mp4"]
+
+
+def test_subtitle_filename_uses_the_same_base_name_as_video():
+    title = "مقدمه خودکارسازی ویدئو 2 دقیقه"
+    video_name = safe_filename(title, 7)
+    vtt_name = subtitle_filename(title, 7)
+
+    assert video_name == "7- مقدمه خودکارسازی.mp4"
+    assert vtt_name == "7- مقدمه خودکارسازی.vtt"
+
+
+def test_download_subtitle_refreshes_expired_url_once(monkeypatch, tmp_path):
+    class FakeResponse:
+        def __init__(self, content):
+            self._content = content
+
+        def read(self):
+            return self._content
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    calls = []
+
+    def fake_urlopen(request, timeout):
+        calls.append(request.full_url)
+        if len(calls) == 1:
+            raise HTTPError(request.full_url, 403, "expired", None, None)
+        return FakeResponse(b"\xef\xbb\xbfWEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n")
+
+    monkeypatch.setattr(downloader, "urlopen", fake_urlopen)
+    result = download_subtitle(
+        "https://cdn.example.test/expired?file=captions.vtt",
+        "Sample lesson",
+        1,
+        tmp_path,
+        refresh_url=lambda: "https://cdn.example.test/fresh?file=captions.vtt",
+    )
+
+    assert result == tmp_path / "1- Sample lesson.vtt"
+    assert result.read_bytes().startswith(b"\xef\xbb\xbfWEBVTT")
+    assert calls == [
+        "https://cdn.example.test/expired?file=captions.vtt",
+        "https://cdn.example.test/fresh?file=captions.vtt",
+    ]
+
+
+def test_download_subtitle_rejects_non_vtt_content(monkeypatch, tmp_path):
+    class FakeResponse:
+        def read(self):
+            return b"<html>not a subtitle</html>"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(downloader, "urlopen", lambda *_args, **_kwargs: FakeResponse())
+
+    result = download_subtitle(
+        "https://cdn.example.test/not-a-vtt-file",
+        "Sample lesson",
+        1,
+        tmp_path,
+    )
+
+    assert result is None
+    assert not (tmp_path / "1- Sample lesson.vtt").exists()

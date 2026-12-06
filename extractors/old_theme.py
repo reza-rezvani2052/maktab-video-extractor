@@ -2,11 +2,12 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 from config import MAIN_URL, console
-from downloader import download_video
+from downloader import download_subtitle, download_video
+from extractors.subtitles import extract_subtitle_urls
 
 
 def extract_old_theme(page, *, download_dir: Path, verbose=False, download=True):
-    """Extract and optionally download videos from the legacy course layout."""
+    """Extract and optionally download videos and subtitles from the legacy course layout."""
     download_links = []
 
     def vprint(*args, **kwargs):
@@ -87,6 +88,24 @@ def extract_old_theme(page, *, download_dir: Path, verbose=False, download=True)
                     download_dir,
                     refresh_url=refresh_video_url,
                 )
+
+                subtitle_urls = extract_subtitle_urls(page)
+                if subtitle_urls:
+                    def refresh_subtitle_url():
+                        page.reload(wait_until="domcontentloaded")
+                        page.wait_for_selector("video#lecture-video source", timeout=15000)
+                        refreshed_urls = extract_subtitle_urls(page)
+                        return refreshed_urls[0] if refreshed_urls else None
+
+                    download_subtitle(
+                        subtitle_urls[0],
+                        title,
+                        video_index,
+                        download_dir,
+                        refresh_url=refresh_subtitle_url,
+                    )
+                else:
+                    vprint("No subtitle found for this lesson.", style="yellow")
         else:
             vprint("This lesson does not contain a video.", style="yellow")
 

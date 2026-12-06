@@ -4,7 +4,8 @@ import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from auth import AuthenticationError, is_logged_in, login_flow
-from extractors.new_theme import format_extraction_summary, get_all_lessons, wait_for_lesson_page
+from extractors.new_theme import Lesson, extract_new_theme, format_extraction_summary, get_all_lessons, wait_for_lesson_page
+from extractors.subtitles import extract_subtitle_urls
 
 
 class FakeInput:
@@ -162,3 +163,53 @@ def test_format_extraction_summary_includes_counts():
     assert "downloaded=2" in message
     assert "no_video=1" in message
     assert "page_errors=1" in message
+
+
+def test_extract_subtitle_urls_reads_available_browser_resources():
+    class FakePage:
+        def __init__(self):
+            self.script = None
+
+        def evaluate(self, script):
+            self.script = script
+            return [
+                "https://maktabkhooneh.org/api/v1/general/download/example/?file=captions.vtt"
+            ]
+
+    page = FakePage()
+
+    urls = extract_subtitle_urls(page)
+
+    assert urls == ["https://maktabkhooneh.org/api/v1/general/download/example/?file=captions.vtt"]
+    assert "video track[src]" in page.script
+    assert 'performance.getEntriesByType("resource")' in page.script
+
+
+
+def test_extract_new_theme_downloads_subtitle_with_the_video_filename(monkeypatch, tmp_path):
+    lesson = Lesson(path="/lms/course/demo/unit/1/", title="Sample lesson")
+    video_url = "https://cdn.example.test/lesson.mp4"
+    subtitle_url = "https://maktabkhooneh.org/api/download/?file=lesson.vtt"
+    video_calls = []
+    subtitle_calls = []
+
+    monkeypatch.setattr("extractors.new_theme.get_all_lessons", lambda _page: [lesson])
+    monkeypatch.setattr("extractors.new_theme.extract_video_urls", lambda _page: [video_url])
+    monkeypatch.setattr("extractors.new_theme.extract_subtitle_urls", lambda _page: [subtitle_url])
+
+    def fake_download_video(url, title, index, download_dir, *, refresh_url=None):
+        video_calls.append((url, title, index, download_dir))
+        return tmp_path / "1- Sample lesson.mp4"
+
+    def fake_download_subtitle(url, title, index, download_dir, *, refresh_url=None):
+        subtitle_calls.append((url, title, index, download_dir))
+        return tmp_path / "1- Sample lesson.vtt"
+
+    monkeypatch.setattr("extractors.new_theme.download_video", fake_download_video)
+    monkeypatch.setattr("extractors.new_theme.download_subtitle", fake_download_subtitle)
+
+    result = extract_new_theme(object(), download_dir=tmp_path)
+
+    assert result == [video_url]
+    assert video_calls == [(video_url, "Sample lesson", 1, tmp_path)]
+    assert subtitle_calls == [(subtitle_url, "Sample lesson", 1, tmp_path)]

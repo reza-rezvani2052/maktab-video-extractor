@@ -78,12 +78,12 @@ def parse_args():
     parser.add_argument(
         "--download-dir",
         default="downloads",
-        help="Directory for downloaded new-theme videos (default: downloads)",
+        help="Directory for downloaded videos and subtitles (default: downloads)",
     )
     parser.add_argument(
         "--no-download",
         action="store_true",
-        help="Extract only video links and skip downloading video files",
+        help="Extract only video links and skip downloading video and subtitle files",
     )
     parser.add_argument("--verbose", action="store_true", help="Show detailed progress messages")
     return parser.parse_args()

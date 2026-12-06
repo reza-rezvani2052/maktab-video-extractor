@@ -5,7 +5,8 @@ from urllib.parse import urljoin
 from playwright.sync_api import TimeoutError
 
 from config import MAIN_URL, console
-from downloader import download_video
+from downloader import download_subtitle, download_video
+from extractors.subtitles import extract_subtitle_urls
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,10 @@ def format_extraction_summary(summary):
     return (
         f"Extraction summary: {summary['total_lessons']} lessons, "
         f"downloaded={summary['downloaded']}, no_video={summary['no_video']}, "
-        f"page_errors={summary['page_errors']}, errors={summary['errors']}"
+        f"page_errors={summary['page_errors']}, errors={summary['errors']}, "
+        f"subtitles_downloaded={summary.get('subtitles_downloaded', 0)}, "
+        f"no_subtitle={summary.get('no_subtitle', 0)}, "
+        f"subtitle_errors={summary.get('subtitle_errors', 0)}"
     )
 
 
@@ -106,6 +110,9 @@ def extract_new_theme(page, *, download_dir: Path, verbose=False, download=True)
         "no_video": 0,
         "page_errors": 0,
         "errors": 0,
+        "subtitles_downloaded": 0,
+        "no_subtitle": 0,
+        "subtitle_errors": 0,
     }
 
     for index, lesson in enumerate(lessons, start=1):
@@ -131,31 +138,58 @@ def extract_new_theme(page, *, download_dir: Path, verbose=False, download=True)
 
         hq_url = video_urls[0]
         download_links.append(hq_url)
-        if download:
-            def refresh_video_url():
-                page.reload(wait_until="domcontentloaded")
-                if not wait_for_lesson_page(page, timeout=15000):
-                    return None
-                refreshed_urls = extract_video_urls(page)
-                if not refreshed_urls:
-                    return None
-                download_links[-1] = refreshed_urls[0]
-                return refreshed_urls[0]
 
-            download_index = len(download_links)
-            if not download_video(
-                hq_url,
-                lesson.title,
-                download_index,
-                download_dir,
-                refresh_url=refresh_video_url,
-            ):
-                summary["errors"] += 1
-                console.print("The lesson was not downloaded; continuing with the next lesson.", style="yellow")
-                continue
+        if not download:
+            summary["downloaded"] += 1
+            continue
+
+        def refresh_video_url():
+            page.reload(wait_until="domcontentloaded")
+            if not wait_for_lesson_page(page, timeout=15000):
+                return None
+            refreshed_urls = extract_video_urls(page)
+            if not refreshed_urls:
+                return None
+            download_links[-1] = refreshed_urls[0]
+            return refreshed_urls[0]
+
+        def refresh_subtitle_url():
+            page.reload(wait_until="domcontentloaded")
+            if not wait_for_lesson_page(page, timeout=15000) or not wait_for_video(page):
+                return None
+            refreshed_urls = extract_subtitle_urls(page)
+            return refreshed_urls[0] if refreshed_urls else None
+
+        download_index = len(download_links)
+        if download_video(
+            hq_url,
+            lesson.title,
+            download_index,
+            download_dir,
+            refresh_url=refresh_video_url,
+        ):
             summary["downloaded"] += 1
         else:
-            summary["downloaded"] += 1
+            summary["errors"] += 1
+            console.print("The lesson video was not downloaded; checking for its subtitle.", style="yellow")
+
+        subtitle_urls = extract_subtitle_urls(page)
+        if not subtitle_urls:
+            summary["no_subtitle"] += 1
+            if verbose:
+                console.print("No subtitle found for this lesson.", style="yellow")
+            continue
+
+        if download_subtitle(
+            subtitle_urls[0],
+            lesson.title,
+            download_index,
+            download_dir,
+            refresh_url=refresh_subtitle_url,
+        ):
+            summary["subtitles_downloaded"] += 1
+        else:
+            summary["subtitle_errors"] += 1
 
     console.print(format_extraction_summary(summary), style="cyan")
     return download_links
